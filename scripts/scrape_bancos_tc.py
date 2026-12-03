@@ -153,11 +153,16 @@ def bcp():
 
 @banco("BNA", "Banco de la Nación Argentina", "https://www.bna.com.bo/")
 def bna():
-    r = S.get("https://www.bna.com.bo/Home/CargarCotizaciones", timeout=TIMEOUT,
-              headers={"Referer": "https://www.bna.com.bo/"})
+    # Desde el 25-nov-2026 el sitio nuevo trae la franja armada en el HTML
+    # («USD COMPRA 11.33 VENTA 12.33»); el JSON /Home/CargarCotizaciones da 404.
+    r = S.get("https://www.bna.com.bo/", timeout=TIMEOUT)
     r.raise_for_status()
-    usd = next(x for x in r.json() if x.get("moneda") == "USD")
-    return {"compra": _num(usd["compra"]), "venta": _num(usd["venta"])}
+    franja = BeautifulSoup(r.text, "lxml").select_one(".franja-indicadores")
+    if franja is None:
+        raise ValueError("sin franja de indicadores")
+    t = franja.get_text(" ", strip=True)
+    return {"compra": _re(r"USD\s+COMPRA\s+([\d.,]+)", t),
+            "venta": _re(r"USD\s+COMPRA\s+[\d.,]+\s+VENTA\s+([\d.,]+)", t)}
 
 
 @banco("ECONÓMICO", "Banco Económico", "https://www.baneco.com.bo/")
@@ -229,6 +234,9 @@ def bnb():
 
 @banco("PRODEM", "Banco PRODEM", "https://www.prodem.bo/")
 def prodem():
+    # Desde el 26-oct-2026 el servidor de PRODEM (45.4.99.16, propio) no responde
+    # a conexiones de fuera de Bolivia: en GitHub Actions da ConnectTimeout y
+    # desde Bolivia responde al instante. Ver FUERA_DE_BOLIVIA.
     r = S.get("https://www.prodem.bo/Inicio", timeout=TIMEOUT)
     r.raise_for_status()
     s = BeautifulSoup(r.text, "lxml")
@@ -280,14 +288,23 @@ def bancosol():
 
 @banco("UNIÓN", "Banco Unión", "https://www.bancounion.com.bo/")
 def union():
-    # Pie «Información Financiera», texto a mano: «Dólar Oficial 12,02 Compra BOB: 11,02 / Venta 12,12».
+    # Pie «Información Financiera», texto a mano. Hasta oct-2026: «Dólar Oficial
+    # 12,02 Compra BOB: 11,02 / Venta 12,12»; desde el 16-oct lleva dos puntos más:
+    # «Dólar Oficial: 12,03 Compra BOB: 11,03 / Venta: 12,33». Los dos sirven.
     r = S.get("https://www.bancounion.com.bo/", timeout=TIMEOUT)
     r.raise_for_status()
-    m = re.search(r"D[óo]lar Oficial\s*([\d.,]+)\s*Compra BOB:\s*([\d.,]+)\s*/\s*Venta\s*([\d.,]+)",
-                  _texto(r.text))
+    m = re.search(r"D[óo]lar Oficial\s*:?\s*([\d.,]+)\s*Compra(?:\s*BOB)?\s*:?\s*([\d.,]+)"
+                  r"\s*/\s*Venta\s*:?\s*([\d.,]+)", _texto(r.text))
     if not m:
         raise ValueError("sin bloque de tipo de cambio")
     return {"compra": _num(m.group(2)), "venta": _num(m.group(3)), "oficial": _num(m.group(1))}
+
+
+# Bancos cuyo sitio no responde a servidores fuera de Bolivia (el runner de
+# GitHub está en EE. UU.). Se siguen intentando —si levantan el bloqueo, el dato
+# vuelve solo—, pero una falla de CONEXIÓN de éstos es un aviso conocido, no una
+# alarma nueva. Cualquier otra falla (el sitio cambió) sí se reporta como alarma.
+FUERA_DE_BOLIVIA = {"PRODEM": "26-oct-2026"}
 
 
 # ── Validación ──────────────────────────────────────────────────────────────
@@ -396,6 +413,8 @@ def exportar(obs: list[dict], estado: dict[str, str]) -> None:
             fila.update({"ultima_fecha": r["fecha"], "motivo": f"sin cotización desde el {r['fecha']}"})
         if estado.get(b["banco"]):
             fila["motivo"] = estado[b["banco"]]
+            if r and r["fecha"] < limite:      # que el lector vea de cuándo es lo último
+                fila["motivo"] += f"; última cotización del {r['fecha']}"
         filas.append(fila)
 
     # Serie diaria: la última cotización de cada banco en cada día.
@@ -430,13 +449,18 @@ def exportar(obs: list[dict], estado: dict[str, str]) -> None:
 def main() -> None:
     ahora = datetime.now(BOT)
     ts = datetime.now(timezone.utc).isoformat()
-    nuevas, estado = [], {}
+    nuevas, estado, conocidos = [], {}, {}
     for b in BANCOS:
         try:
             c = b["fetch"]()
             motivo = validar(c)
         except Exception as e:                       # noqa: BLE001 — cada banco es independiente
-            c, motivo = {}, f"no respondió ({type(e).__name__})"
+            c = {}
+            if b["banco"] in FUERA_DE_BOLIVIA and isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                motivo = f"su sitio no responde fuera de Bolivia (desde el {FUERA_DE_BOLIVIA[b['banco']]})"
+                conocidos[b["banco"]] = motivo
+            else:
+                motivo = f"no respondió ({type(e).__name__})"
         if motivo:
             estado[b["banco"]] = motivo
             print(f"[WARN] {b['banco']}: {motivo}", file=sys.stderr)
@@ -457,9 +481,13 @@ def main() -> None:
         print("::error::Ningún banco devolvió una cotización válida: ¿cambiaron los sitios "
               "o falló la red del runner?")
         sys.exit(1)
-    if estado:
-        print(f"::warning::{len(estado)} banco(s) sin cotización en esta corrida: "
-              + "; ".join(f"{k}: {v}" for k, v in estado.items()))
+    nuevos = {k: v for k, v in estado.items() if k not in conocidos}
+    if conocidos:
+        print("::notice::Sin cotización por un bloqueo ya conocido: "
+              + "; ".join(f"{k}: {v}" for k, v in conocidos.items()))
+    if nuevos:
+        print(f"::warning::{len(nuevos)} banco(s) sin cotización en esta corrida: "
+              + "; ".join(f"{k}: {v}" for k, v in nuevos.items()))
 
 
 if __name__ == "__main__":
