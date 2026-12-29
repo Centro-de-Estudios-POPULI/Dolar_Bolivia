@@ -14,11 +14,17 @@ Dashboard de seguimiento diario del tipo de cambio del dólar en Bolivia. Combin
 | Webs de los 14 bancos | **Compra y venta publicadas** por cada entidad (BISA, BCP, Nación Argentina, Económico, FIE, Fortaleza, Ganadero, Mercantil Santa Cruz, BNB, PRODEM, PYME de la Comunidad, Ecofuturo, BancoSol, Unión). Siete lo sirven en el HTML y siete en un JSON/XML propio; `scrape_bancos_tc.py` los lee sin navegador | 4× día |
 | [BCB — SVG v1](https://www.bcb.gob.bo/valor_referencial_venta_svg.php) | Precio de venta referencial (histórico) | Diaria |
 | [BCB — HTML v2](https://www.bcb.gob.bo/valor_referencial_compra_svg_v2.php) | Precio de compra ponderado, volúmenes y transacciones por banco | Diaria |
-| [mauforonda/dolares](https://github.com/mauforonda/dolares) | Mediana de ofertas USDT/BOB en Binance P2P (~cada 30 min) | Intra-día |
+| [mauforonda/dolares](https://github.com/mauforonda/dolares) (CC BY 4.0) | **USDT/BOB en Binance P2P** (`datos/binance/`, una lectura cada 15 a 30 min). Y, como **respaldo**, la compra y venta de los bancos (`datos/bancos/`) para los días en que un banco no respondió ninguna vez a nuestra lectura | Intra-día |
+
+> **Cita de la fuente:** Foronda, M. (2026). *Tipos de cambio en Bolivia*. Zenodo. https://doi.org/10.5281/zenodo.25582906 — licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.es).
 
 ### Nota sobre USDT
 
-Se usa la **mediana** de las ofertas listadas en Binance P2P (columna `median` de mauforonda), no el VWAP, porque este último se infla por ofertas outlier a precios irreales (20+ Bs). La mediana refleja el precio de mercado que un usuario real encuentra en la plataforma.
+Se usa el promedio diario de la **mediana** de las ofertas listadas en Binance P2P (columna `median` de mauforonda), no el VWAP, porque este último se infla por ofertas outlier a precios irreales (20+ Bs). La mediana refleja el precio de mercado que un usuario real encuentra en la plataforma.
+
+**Los nombres van cruzados.** La fuente nombra desde el lado del usuario: su `compra.csv` (el usuario compra USDT y paga bolivianos) es nuestra columna `usdt_venta`, y su `venta.csv` es nuestra `usdt_compra`. El scraper lo comprueba en cada corrida: quien compra paga más de lo que recibe quien vende, y en 877 días no falló ni uno.
+
+**23-dic-2026: la fuente se mudó y la serie quedó quieta seis días con las corridas en verde.** `buy.csv` y `sell.csv` pasaron a `datos/binance/compra.csv` y `venta.csv` (los mismos archivos, byte a byte), y el error de lectura quedaba en un aviso que nadie mira. Desde el 29-dic el scraper exporta lo que tenga y, si el USDT lleva más de un día sin avanzar, **termina en rojo**; y la tarjeta del tablero y la del sitio dicen de qué fecha es el dato en vez de mostrarlo como si fuera de hoy.
 
 ### Variación por sesión
 
@@ -43,7 +49,7 @@ El dashboard muestra cuánto se movió el tipo de cambio en cada sesión respect
 │   ├── tco_raw/<fecha>.csv            # Copia verbatim del reporte del BCB (red de seguridad sin pérdida)
 │   ├── tco_dist/<fecha>.json          # Caja y bigotes por banco de cada sesión (selector de día del boxplot)
 │   ├── tco.json                       # JSON del TCO: serie global (método, media y mediana, vigencia) + USDT + detalle por banco
-│   ├── bancos_tc.csv                  # Observaciones de compra/venta por banco (una fila cuando cambia, al menos una por día)
+│   ├── bancos_tc.csv                  # Observaciones de compra/venta por banco (una fila cuando cambia, al menos una por día); `origen` dice cuáles son de respaldo
 │   ├── bancos_tc.json                 # Última cotización de cada banco + compra efectiva según el BCB + serie de medianas
 │   ├── historico.json                 # JSON para gráficos de evolución
 │   └── bancos.json                    # JSON del referencial por banco (histórico, congelado)
@@ -59,7 +65,7 @@ El dashboard muestra cuánto se movió el tipo de cambio en cada sesión respect
 Tras el cambio de régimen (jun-2026) el **valor referencial** del BCB quedó congelado; el **TCO** es ahora la serie oficial viva.
 
 - **`update_tco.yml`** — captura el TCO **de noche** (20:38, 23:47, 00:37, 01:43 y 03:13 BOT) y lo confirma **por la mañana** (08:19 y 11:07). Desde la sesión del 25-sep-2026 el BCB ya no publica a las ~20:00 sino **hacia las 23:30 BOT**: medido en los logs de 70 corridas y con una sonda cada 4 minutos, la sesión del 29-sep apareció entre las 23:26 y las 23:30, en la página y en el CSV a la vez. El WAF del BCB bloquea (403) de forma intermitente a los runners de GitHub, así que reintentar en varias franjas evita quedarse sin el detalle del día. El scraper es idempotente y cada corrida rebaja la serie completa: un día perdido se recupera solo. El paso de commit corre **aunque el scraper termine en rojo**, porque el scraper exporta primero y falla después.
-- **`update_bancos_tc.yml`** — lee la compra y la venta de los 14 bancos **4 veces al día** (07:47, 10:13, 14:13 y 18:13 BOT). Guarda una observación por banco cuando la cotización cambia y al menos una por día. Un banco que no responde se lista sin número; si no responde ninguno, la corrida va a rojo.
+- **`update_bancos_tc.yml`** — lee la compra y la venta de los 14 bancos **4 veces al día** (07:47, 10:13, 14:13 y 18:13 BOT). Guarda una observación por banco cuando la cotización cambia y al menos una por día. Un banco que no respondió en todo el día se completa con el registro de respaldo, con la columna `origen` marcada, y una lectura propia posterior lo reemplaza; si el registro tampoco lo tiene, se lista sin número. El respaldo solo se usa mientras coincida con nuestras lecturas (al 29-dic-2026: 996 de 1.012 días-banco iguales). Si no responde ninguno, la corrida va a rojo.
 - **`update_dolar.yml`** — mantiene viva la serie **USDT** (paralelo) por fecha de calendario y **recalcula cada día con sus 24 horas** de snapshots. Si el BCB reactivara el referencial, también lo recogería.
 
 > **Auto-recuperación:** desde jul-2026 el CSV del BCB acepta rango de fechas, así que cada corrida rebaja la serie completa y **rellena sola** cualquier sesión que se hubiera perdido. Aun así se conserva la copia propia en `data/tco_raw/<fecha>.csv` por si el BCB algún día recorta la ventana.

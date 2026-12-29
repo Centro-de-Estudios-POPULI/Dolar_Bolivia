@@ -31,7 +31,7 @@
         </div>
         <div class="grafico" id="chart"><div class="loading"><div class="spinner"></div><span data-en="Loading exchange rate data…">Cargando datos de tipo de cambio…</span></div></div>
         <div class="source">
-          <span class="source-txt" data-en='Source: <a href="https://www.bcb.gob.bo" target="_blank" rel="noopener">BCB</a> · <a href="https://p2p.binance.com" target="_blank" rel="noopener">Binance P2P</a> · Analysis: <a href="https://populi.org.bo" target="_blank" rel="noopener">Centro de Estudios POPULI</a>'>Fuente: <a href="https://www.bcb.gob.bo" target="_blank" rel="noopener">BCB</a> · <a href="https://p2p.binance.com" target="_blank" rel="noopener">Binance P2P</a> · Elaboración: <a href="https://populi.org.bo" target="_blank" rel="noopener">Centro de Estudios POPULI</a></span>
+          <span class="source-txt" data-en='Source: <a href="https://www.bcb.gob.bo" target="_blank" rel="noopener">BCB</a> · bank websites · Binance P2P, from the registry by <a href="https://github.com/mauforonda/dolares" target="_blank" rel="noopener">M. Foronda</a> (CC BY 4.0) · Analysis: <a href="https://populi.org.bo" target="_blank" rel="noopener">Centro de Estudios POPULI</a>'>Fuente: <a href="https://www.bcb.gob.bo" target="_blank" rel="noopener">BCB</a> · sitios web de los bancos · Binance P2P, del registro de <a href="https://github.com/mauforonda/dolares" target="_blank" rel="noopener">M. Foronda</a> (CC BY 4.0) · Elaboración: <a href="https://populi.org.bo" target="_blank" rel="noopener">Centro de Estudios POPULI</a></span>
           <svg viewBox="0 0 310 130" xmlns="http://www.w3.org/2000/svg" style="height:16px;width:auto;opacity:.18;flex-shrink:0" aria-hidden="true">
             <text x="6" y="112" font-family="'Playfair Display',Georgia,serif" font-size="145" font-weight="700" fill="#C71E1D">P</text>
             <text x="92" y="87" font-family="'Playfair Display',Georgia,serif" font-size="55" font-weight="400" font-style="italic" letter-spacing="1" fill="currentColor">opuli</text>
@@ -71,9 +71,9 @@
       { k: 'v', nombre: T('Venta', 'Selling rate'), color: COL.v, forma: 'linea' },
       { k: 'usdt', nombre: 'USDT', color: COL.usdt, forma: 'punteada' }
     ];
-    var NOMBRE_VENTA = T('Venta oficial (hasta sep 2026)', 'Official selling rate (until Sep 2026)'), NOMBRE_REF = T('Oficial (6,96)', 'Official (6.96)');
+    var NOMBRE_VENTA = T('Venta oficial (hasta sep 2026)', 'Official selling rate (until Sep 2026)'), NOMBRE_BANCOS = T('Venta en bancos (mediana)', 'Selling rate at banks (median)'), NOMBRE_REF = T('Oficial (6,96)', 'Official (6.96)');
     var CLAVE = {};                                   // nombre de la serie en el gráfico → color y forma
-    CLAVE.TCO = [COL.c, 'linea']; CLAVE[NOMBRE_VENTA] = [COL.v, 'linea']; CLAVE.USDT = [COL.usdt, 'punteada']; CLAVE[NOMBRE_REF] = [PIZARRA, 'punteada'];
+    CLAVE.TCO = [COL.c, 'linea']; CLAVE[NOMBRE_VENTA] = [COL.v, 'linea']; CLAVE[NOMBRE_BANCOS] = [COL.v, 'linea']; CLAVE.USDT = [COL.usdt, 'punteada']; CLAVE[NOMBRE_REF] = [PIZARRA, 'punteada'];
 
     // En inglés «Bs» va adelante del número («Bs 6.96»); el castellano queda como estaba («6,96 Bs»)
     function fbs(v) { return (v == null || isNaN(v)) ? '—' : PM.en ? 'Bs' + NB + PM.num(v, 2) : PM.num(v, 2) + NB + 'Bs'; }
@@ -99,8 +99,7 @@
         var ev = byDate.get(dv) || { f: dv };
         ev.c = t.tco; ev.v = t.tco_venta; ev.sesion = t.f;
         ev.sesVol = t.vol; ev.sesTx = t.tx; ev.reg = 'tco'; ev.metodo = t.metodo;
-        if (ev.usdt == null) ev.usdt = t.usdt;
-        byDate.set(dv, ev);
+        byDate.set(dv, ev);   // el USDT de la sesión es del día de la sesión, no del que rige
         var es = byDate.get(t.f) || { f: t.f };
         es.vol = t.vol; es.tx = t.tx;
         if (es.usdt == null) es.usdt = t.usdt;
@@ -129,9 +128,11 @@
       var vigente = vigIdx >= 0 ? tcoPts[vigIdx] : (tcoPts[tcoPts.length - 1] || hist.hoy || serie[serie.length - 1]);
       var currentPrev = vigIdx > 0 ? tcoPts[vigIdx - 1] : null;
       var conUsdt = serie.slice().reverse().filter(function (p) { return p.usdt != null; })[0];
-      var lastUsdt = conUsdt ? conUsdt.usdt : null;
-      var current = Object.assign({}, vigente, { f: hoyStr, usdt: vigente.usdt != null ? vigente.usdt : lastUsdt });
-      return { serie: serie, regimeTco: regimeTco, current: current, currentPrev: currentPrev };
+      // El USDT cotiza todos los días: el de hoy es el último de la serie, no el del día en que
+      // empezó a regir el TCO (los lunes y feriados mostraba el de tres o cuatro días antes).
+      var current = Object.assign({}, vigente, { f: hoyStr, usdt: conUsdt ? conUsdt.usdt : null });
+      var ayer = serie.filter(function (p) { return p.f < hoyStr; }).pop() || null;
+      return { serie: serie, regimeTco: regimeTco, current: current, currentPrev: currentPrev, ayer: ayer, usdtFecha: conUsdt ? conUsdt.f : null };
     }
 
     function leer(nombre, opcional) {
@@ -147,6 +148,16 @@
       var R = buildSerie(hist, tco), serie = R.serie, current = R.current, currentPrev = R.currentPrev, REGIME_TCO = R.regimeTco;
       var N = serie.length;
       if (!N || current.c == null) { PM.error(document.getElementById('chart'), T('Sin datos de tipo de cambio disponibles.', 'No exchange rate data available.')); return; }
+
+      // Venta desde fines de sep-2026: la de cada día es la mediana de lo que publican los bancos
+      // (bancos_tc.json). Donde no hubo captura queda vacía.
+      var porDia = {};
+      ((btc && btc.serie) || []).forEach(function (s) { if (s.venta_med != null) porDia[s.f] = s; });
+      serie.forEach(function (p) { if (p.v == null && porDia[p.f]) { p.vb = porDia[p.f].venta_med; p.vbDia = porDia[p.f]; } });
+      var conVenta = serie.filter(function (p) { return p.vb != null; });
+      var ventaPrev = conVenta.length > 1 ? conVenta[conVenta.length - 2].vb : null;
+      // Días entre el último USDT y hoy: si la fuente se detiene, la tarjeta dice de cuándo es el dato
+      var usdtViejo = R.usdtFecha && (new Date(current.f) - new Date(R.usdtFecha)) / 864e5 > 1;
 
       var dev = current.c != null ? (current.c / BCB_OFICIAL - 1) * 100 : null;      // devaluación vs 6,96
       // Venta que publican los bancos hoy (mediana entre bancos): reemplaza a la
@@ -165,7 +176,7 @@
       function cifras() {
         var pr0 = currentPrev || {};
         // minilíneas: unos 60 días hábiles (sin los fines de semana que la serie rellena); el TCO y su
-        // devaluación sólo dentro del régimen TCO. La venta en bancos es un dato de hoy: sin minilínea.
+        // devaluación sólo dentro del régimen TCO.
         var habiles = serie.filter(function (p) { return !p.carried; });
         var ult60 = function (f) { return PM.ultimos(habiles.map(f).filter(function (x) { return x != null && !isNaN(x); }), 60); };
         var tcoDe = function (p) { return p.reg === 'tco' ? p.c : null; };
@@ -173,15 +184,15 @@
           { rotulo: T('TCO · rige hoy', 'TCO · in force today'), valor: current.c, prev: pr0.c, color: COL.c, serie: ult60(tcoDe) },
           current.v != null
             ? { rotulo: T('Venta oficial', 'Official selling rate'), valor: current.v, prev: pr0.v, color: COL.v, serie: ult60(function (p) { return p.reg === 'tco' ? p.v : null; }) }
-            : { rotulo: T('Venta en bancos · mediana', 'Selling rate at banks · median'), valor: ventaBancos, prev: null, color: COL.v },
-          { rotulo: 'USDT Binance', valor: current.usdt, prev: pr0.usdt, color: COL.usdt, serie: ult60(function (p) { return p.usdt; }) },
+            : { rotulo: T('Venta en bancos · mediana', 'Selling rate at banks · median'), valor: ventaBancos, prev: ventaPrev, color: COL.v, serie: ult60(function (p) { return p.vb; }) },
+          { rotulo: 'USDT Binance' + (usdtViejo ? ' · ' + PM.fecha(R.usdtFecha) : ''), valor: current.usdt, prev: usdtViejo || !R.ayer ? null : R.ayer.usdt, color: COL.usdt, serie: ult60(function (p) { return p.usdt; }) },
           { rotulo: T('Devaluación vs 6,96', 'Devaluation vs 6.96'), valor: dev, prev: devPrev, color: COL.oficial, esPct: true,
             serie: ult60(function (p) { var c = tcoDe(p); return c == null ? null : (c / BCB_OFICIAL - 1) * 100; }) }
         ];
         document.getElementById('kpis').innerHTML = kpis.map(function (k) {
           var hay = k.prev != null && !isNaN(k.prev) && k.valor != null;
           var d = hay ? (k.valor - k.prev) : 0, plano = !hay || Math.abs(d) < 0.005;
-          var delta = !hay ? T('— sin sesión previa', '— no previous session')
+          var delta = !hay ? T('— sin dato previo', '— no previous data')
             : PM.flecha(d, 0.005) + ' ' + (k.esPct ? PM.num(Math.abs(d), 1) + NB + 'pp' : PM.en ? 'Bs' + NB + PM.num(Math.abs(d), 2) : PM.num(Math.abs(d), 2) + NB + 'Bs');
           // un dólar más caro es depreciación del boliviano: subir es malo
           return PM.kpi({ color: k.color, rotulo: k.rotulo, valor: k.esPct ? fpct(k.valor) : fbs(k.valor), delta: delta, tono: plano ? 'neutro' : d > 0 ? 'malo' : 'bueno', serie: k.serie });
@@ -227,6 +238,9 @@
         else txt = T(
           'El TCO está ' + tDev + ' respecto al tipo fijo de <strong>Bs 6,96</strong>.',
           'The TCO is ' + tDev + ' relative to the fixed rate of <strong>Bs 6.96</strong>.');
+        // Venta en bancos del día que se mira; en el último punto, la cotización vigente de cada banco
+        var VB = idx === N - 1 && ventasB.length ? { med: ventaBancos, n: ventasB.length, min: ventasB[0], max: ventasB[ventasB.length - 1], hoy: true }
+          : p.vbDia ? { med: p.vb, n: p.vbDia.n, min: p.vbDia.venta_min, max: p.vbDia.venta_max } : {};
         var descC = isTco
           ? T((p.metodo === 'mediana' ? 'Mediana ponderada' : 'Promedio ponderado') + ' por monto de las <strong>compras de dólares de la banca</strong> el <strong>' + PM.fecha(p.sesion || p.f) +
             '</strong>; rige como referencia el <strong>' + PM.fecha(p.f) + '</strong>.' +
@@ -239,10 +253,10 @@
           : (p.v != null
             ? T('Tope de <strong>venta al público</strong> fijado por el BCB hasta el 24 de septiembre de 2026 (valor referencial de venta): TCO + <strong>0,10 Bs</strong>.',
               'Cap on the <strong>selling rate to the public</strong> set by the BCB until September 24, 2026 (reference selling value): TCO + <strong>Bs 0.10</strong>.')
-            : T('Desde fines de septiembre de 2026 cada banco fija y publica su propio precio de venta. Mediana de lo publicado hoy' +
-              (ventasB.length ? ' por ' + ventasB.length + ' bancos (entre ' + fbs(ventasB[0]) + ' y ' + fbs(ventasB[ventasB.length - 1]) + ')' : '') + '.',
-              'Since late September 2026 each bank has set and published its own selling price. Median of what was published today' +
-              (ventasB.length ? ' by ' + ventasB.length + ' banks (between ' + fbs(ventasB[0]) + ' and ' + fbs(ventasB[ventasB.length - 1]) + ')' : '') + '.'));
+            : T('Desde fines de septiembre de 2026 cada banco fija y publica su propio precio de venta. ' + (!VB.n ? 'Sin cotizaciones capturadas para esta fecha.'
+                : 'Mediana de lo publicado ' + (VB.hoy ? 'hoy' : 'ese día') + ' por ' + VB.n + ' bancos (entre ' + fbs(VB.min) + ' y ' + fbs(VB.max) + ').'),
+              'Since late September 2026 each bank has set and published its own selling price. ' + (!VB.n ? 'No quotes captured for this date.'
+                : 'Median of what was published ' + (VB.hoy ? 'today' : 'that day') + ' by ' + VB.n + ' banks (between ' + fbs(VB.min) + ' and ' + fbs(VB.max) + ').')));
         var descU = p.usdt == null ? T('Sin dato de USDT para esta fecha.', 'No USDT data for this date.')
           : (prima == null ? T('Mediana del USDT/BOB en Binance P2P.', 'Median of USDT/BOB on Binance P2P.')
             : T('Mediana del USDT/BOB en Binance P2P — cotiza ' + PM.dt(COL.usdt, PM.signo(prima, 2) + NB + 'Bs') + ' ' +
@@ -252,7 +266,7 @@
               (Math.abs(prima) < 0.15 ? 'practically in line with' : (prima >= 0 ? 'above' : 'below')) + ' ' + (isTco ? 'the TCO' : 'the reference selling rate') + '.'));
         document.getElementById('panel').innerHTML =
           PM.pb(COL.c, isTco ? T('Tipo de Cambio Oficial', 'Official Exchange Rate') : T('Compra (paralelo)', 'Buying rate (parallel)'), fbs(p.c), descC) +
-          PM.pb(COL.v, !isTco ? T('Venta (paralelo)', 'Selling rate (parallel)') : (p.v != null ? T('Venta oficial', 'Official selling rate') : T('Venta en bancos', 'Selling rate at banks')), fbs(isTco && p.v == null ? ventaBancos : p.v), descV) +
+          PM.pb(COL.v, !isTco ? T('Venta (paralelo)', 'Selling rate (parallel)') : (p.v != null ? T('Venta oficial', 'Official selling rate') : T('Venta en bancos', 'Selling rate at banks')), fbs(isTco && p.v == null ? VB.med : p.v), descV) +
           PM.pb(COL.usdt, 'USDT Binance P2P', fbs(p.usdt), descU) +
           PM.ctx(txt);
       }
@@ -261,13 +275,13 @@
       function opciones() {
         si = desde();
         var V = serie.slice(si), K = V.map(function (d) { return d.f; }), dk = PM.dk(), series = [];
-        function linea(clave, nombre, color, ancho, punteada, area) {
+        function linea(clave, nombre, color, ancho, punteada, area, sinPunto) {
           var vals = V.map(function (d) { return d[clave] == null ? null : d[clave]; });
           var n = -1;
           for (var i = vals.length - 1; i >= 0; i--) if (vals[i] != null) { n = i; break; }
           var o = PM.linea(color, { ancho: ancho, punteada: punteada, extra: {
             name: nombre, data: vals, connectNulls: false, z: 3,
-            markPoint: n >= 0 ? PM.puntoFinal(color, n, vals[n]) : undefined
+            markPoint: n >= 0 && !sinPunto ? PM.puntoFinal(color, n, vals[n]) : undefined
           } });
           if (area) o.areaStyle = { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
             { offset: 0, color: PM.rgba(color, dk ? 0.16 : 0.12) }, { offset: 1, color: PM.rgba(color, 0) }]) };
@@ -275,7 +289,10 @@
         }
         // protagonista el TCO (2,5 px y único relleno); venta y USDT, 1,75 px
         if (activas.has('c')) series.push(linea('c', 'TCO', COL.c, 2.5, false, true));
-        if (activas.has('v')) series.push(linea('v', NOMBRE_VENTA, COL.v, 1.75, false, false));
+        // la venta va en dos tramos del mismo color: la oficial y, desde que cada banco fija la suya, la mediana
+        var hayBancos = V.some(function (d) { return d.vb != null; });
+        if (activas.has('v') && V.some(function (d) { return d.v != null; })) series.push(linea('v', NOMBRE_VENTA, COL.v, 1.75, false, false, hayBancos));
+        if (activas.has('v') && hayBancos) series.push(linea('vb', NOMBRE_BANCOS, COL.v, 1.75, false, false));
         if (activas.has('usdt')) series.push(linea('usdt', 'USDT', COL.usdt, 1.75, true, false));
         // Línea de referencia del tipo fijo 6,96 + marca del cambio de régimen: umbrales en pizarra, 1,25 px
         var ref = PM.linea(PIZARRA, { ancho: 1.25, punteada: true, extra: { name: NOMBRE_REF, data: K.map(function () { return BCB_OFICIAL; }), symbol: 'none', z: 1 } });

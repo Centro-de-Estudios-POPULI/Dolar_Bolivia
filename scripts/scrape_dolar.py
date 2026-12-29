@@ -4,7 +4,7 @@ Scraper diario del dólar en Bolivia.
 Fuentes:
   BCB venta:      valor_referencial_venta_svg.php       (SVG — precio + historial)
   BCB compra:     valor_referencial_compra_svg_v2.php   (HTML — precio + volumen por banco)
-  USDT:           mauforonda/dolares (buy.csv / sell.csv, promedio VWAP diario)
+  USDT:           mauforonda/dolares, CC BY 4.0 (datos/binance: promedio diario de las medianas)
 
 Salidas:
   data/dolar.csv        — serie diaria (fuente de verdad)
@@ -13,12 +13,14 @@ Salidas:
 """
 
 import csv
+import io
 import json
 import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import requests
@@ -27,8 +29,19 @@ from bs4 import BeautifulSoup
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 BCB_VENTA_SVG  = "https://www.bcb.gob.bo/valor_referencial_venta_svg.php"
 BCB_V2_HTML    = "https://www.bcb.gob.bo/valor_referencial_compra_svg_v2.php"
-MAU_BUY_CSV    = "https://raw.githubusercontent.com/mauforonda/dolares/master/buy.csv"
-MAU_SELL_CSV   = "https://raw.githubusercontent.com/mauforonda/dolares/master/sell.csv"
+# USDT/BOB en Binance P2P, del registro abierto de Mauricio Foronda (CC BY 4.0).
+# ⚠️ LOS NOMBRES VAN CRUZADOS. La fuente nombra desde el lado del USUARIO: su
+#   «compra» (BUY: el usuario compra USDT y paga bolivianos) es el precio al que
+#   el mercado VENDE, nuestra columna `usdt_venta`; su «venta» (SELL) es nuestra
+#   `usdt_compra`. Leerlos al revés corre la serie unos 0,4 Bs sin que nada falle.
+# El 23-dic-2026 la fuente borró `buy.csv` y `sell.csv` de su raíz y esta serie
+# quedó seis días quieta con las corridas en verde. Estos dos archivos son los
+# mismos, byte a byte (comparados en 22b1451f, el último commit que los tuvo
+# juntos). Se pide `HEAD` para no depender del nombre de la rama.
+MAU_BASE     = "https://raw.githubusercontent.com/mauforonda/dolares/HEAD/datos/binance/"
+MAU_BUY_CSV  = MAU_BASE + "compra.csv"   # → usdt_venta
+MAU_SELL_CSV = MAU_BASE + "venta.csv"    # → usdt_compra
+MAX_DIAS_USDT = 1   # el P2P opera 24/7: lo normal es tener dato de hoy; ayer se tolera
 
 DATA_DIR   = Path(__file__).parent.parent / "data"
 CSV_FILE   = DATA_DIR / "dolar.csv"
@@ -307,53 +320,60 @@ def fetch_parse_v2() -> dict:
 
 # ── USDT desde mauforonda/dolares ────────────────────────────────────────────
 
-def _mau_daily_median(url: str, fecha: str) -> float | None:
-    """Descarga el CSV de mauforonda y promedia la mediana del día indicado."""
+@lru_cache(maxsize=None)
+def _mau_series(url: str) -> dict[str, float]:
+    """Descarga un CSV de mauforonda (una vez por corrida) y devuelve {fecha: promedio
+    de las medianas del día}. Las columnas se buscan por su NOMBRE: si la fuente cambia
+    el formato, falla con el motivo en vez de leer otra columna."""
     r = requests.get(url, headers=HEADERS_BCB, timeout=40)
     r.raise_for_status()
-    medians = []
-    for line in r.text.splitlines()[1:]:
-        if not line.startswith(fecha):
-            continue
-        parts = line.split(",")
-        if len(parts) >= 4 and parts[3]:
-            try:
-                medians.append(float(parts[3]))
-            except ValueError:
-                pass
-    return round(sum(medians) / len(medians), 4) if medians else None
+    lector = csv.DictReader(io.StringIO(r.text))
+    faltan = {"timestamp", "median"} - set(lector.fieldnames or [])
+    if faltan:
+        raise ValueError(f"{url.rsplit('/', 1)[-1]}: faltan las columnas {sorted(faltan)} "
+                         f"(trae {lector.fieldnames})")
+    por_fecha: dict[str, list] = {}
+    for fila in lector:
+        try:
+            por_fecha.setdefault(fila["timestamp"][:10], []).append(float(fila["median"]))
+        except (TypeError, ValueError):   # lectura sin mediana
+            pass
+    return {f: round(sum(v) / len(v), 4) for f, v in por_fecha.items()}
 
 
 def fetch_usdt(fecha: str) -> dict:
     """
-    usdt_venta  = promedio VWAP diario de buy.csv  (usuario compra USDT, paga BOB)
-    usdt_compra = promedio VWAP diario de sell.csv (usuario vende USDT, recibe BOB)
-    Fuente: mauforonda/dolares (actualizado ~c/30 min).
+    usdt_venta  = promedio diario de las medianas de MAU_BUY_CSV  (el usuario compra USDT, paga BOB)
+    usdt_compra = promedio diario de las medianas de MAU_SELL_CSV (el usuario vende USDT, recibe BOB)
+    Fuente: mauforonda/dolares (una lectura cada 15 a 30 minutos).
     Timestamps en BOT (-04:00) — coinciden directamente con la fecha BCB.
     """
     try:
         return {
-            "venta":  _mau_daily_median(MAU_BUY_CSV,  fecha),
-            "compra": _mau_daily_median(MAU_SELL_CSV, fecha),
+            "venta":  _mau_series(MAU_BUY_CSV).get(fecha),
+            "compra": _mau_series(MAU_SELL_CSV).get(fecha),
         }
     except Exception as e:
         print(f"[WARN] mauforonda USDT: {e}", file=sys.stderr)
         return {"venta": None, "compra": None}
 
 
-def _mau_series(url: str) -> dict[str, float]:
-    """Descarga un CSV de mauforonda y devuelve {fecha: mediana promedio del día}."""
-    r = requests.get(url, headers=HEADERS_BCB, timeout=40)
-    r.raise_for_status()
-    por_fecha: dict[str, list] = {}
-    for line in r.text.splitlines()[1:]:
-        parts = line.split(",")
-        if len(parts) >= 4 and parts[3]:
-            try:
-                por_fecha.setdefault(parts[0][:10], []).append(float(parts[3]))
-            except ValueError:
-                pass
-    return {f: round(sum(v) / len(v), 4) for f, v in por_fecha.items()}
+FALLOS_USDT: list[str] = []   # por qué no se pudo leer la fuente en esta corrida
+
+
+def verificar_usdt(csv_rows: list[dict]) -> None:
+    """La serie tiene que AVANZAR. Se llama al final, con los JSON ya exportados:
+    primero se publica el mejor dato que haya y después se avisa en rojo. Es la única
+    guarda que mira el calendario y no la respuesta de la fuente, y por eso la única
+    que ve una fuente que se mudó o se congeló."""
+    con = [r["fecha"] for r in csv_rows if r.get("usdt_venta") not in (None, "")]
+    ult = max(con, default=None)
+    atraso = (datetime.now(BOT).date() - date.fromisoformat(ult)).days if ult else None
+    if atraso is None or atraso > MAX_DIAS_USDT:
+        motivo = f" Última lectura: {FALLOS_USDT[-1]}." if FALLOS_USDT else " La fuente respondió, pero sin días nuevos."
+        print(f"::error::El USDT no avanza: el último dato es del {ult} ({atraso} días de atraso).{motivo}")
+        sys.exit(1)
+    print(f"[OK] USDT al {ult} ({atraso} día(s) de atraso)")
 
 
 def rellenar_usdt_calendario(csv_rows: list[dict]) -> list[dict]:
@@ -383,8 +403,16 @@ def rellenar_usdt_calendario(csv_rows: list[dict]) -> list[dict]:
     try:
         buy = _mau_series(MAU_BUY_CSV)
         sell = _mau_series(MAU_SELL_CSV)
+        # Quien compra paga más de lo que recibe quien vende: en 877 días (ago-2024 a
+        # dic-2026) no falló ni uno. Si se invierte, los archivos están cruzados.
+        cruzados = [f for f in sorted(set(buy) & set(sell))[-7:] if buy[f] < sell[f]]
+        if len(cruzados) > 3:
+            raise ValueError(f"la compra queda por debajo de la venta en {len(cruzados)} de los "
+                             f"últimos 7 días: ¿la fuente cruzó los archivos?")
     except Exception as e:
-        print(f"[WARN] mauforonda no disponible para continuidad USDT: {e}", file=sys.stderr)
+        FALLOS_USDT.append(f"{type(e).__name__}: {e}")
+        print(f"::warning::No se pudo leer el USDT de mauforonda/dolares (se conserva el "
+              f"último dato): {e}")
         return csv_rows
 
     corregidas = []
@@ -647,6 +675,9 @@ def main() -> None:
     # 4. Exportar JSON
     exportar_historico_json(csv_rows, v2)
     exportar_bancos_json(v2)
+
+    # 5. Recién con todo exportado: si el USDT dejó de avanzar, la corrida va a rojo.
+    verificar_usdt(csv_rows)
 
 
 if __name__ == "__main__":

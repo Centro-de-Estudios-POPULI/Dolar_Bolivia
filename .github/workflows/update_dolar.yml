@@ -34,7 +34,10 @@ jobs:
       - name: Ejecutar scraper
         run: python scripts/scrape_dolar.py
 
+      # Corre AUNQUE el scraper termine en rojo: exporta primero y falla después (el
+      # USDT dejó de avanzar), para que el sitio quede con el mejor dato disponible.
       - name: Commit y push si hay datos nuevos
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

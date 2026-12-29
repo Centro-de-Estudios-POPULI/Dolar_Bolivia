@@ -9,9 +9,11 @@ referencia oficial. Lo que paga o cobra la ventanilla de cada banco lo dice el
 banco, así que se lo pregunta a cada uno.
 
 Salidas:
-  data/bancos_tc.csv  — OBSERVACIONES (fuente de verdad, sólo se agrega): una
-                        fila por banco cada vez que su cotización cambia, y al
-                        menos una por día aunque no cambie, con la hora de captura.
+  data/bancos_tc.csv  — OBSERVACIONES (fuente de verdad): una fila por banco
+                        cada vez que su cotización cambia, y al menos una por día
+                        aunque no cambie, con la hora de captura. Las lecturas
+                        propias sólo se agregan; la columna `origen` va vacía en
+                        ellas y dice de dónde salió la fila cuando es de respaldo.
   data/bancos_tc.json — dashboard: la última cotización de cada banco, el
                         resumen del día (medianas y rangos entre bancos) y la
                         serie diaria de esas medianas.
@@ -22,10 +24,14 @@ Reglas (las mismas del resto del repo):
     otro banco.
   · Cada valor pasa por un control de rango antes de guardarse: una cotización
     fuera de 5–30 Bs/USD o con la compra por encima de la venta no se guarda.
+  · Si un banco no respondió NINGUNA vez en un día, ese día se completa con el
+    registro abierto de Mauricio Foronda (ver «Respaldo»), que lee las mismas
+    webs. La fila queda marcada en `origen` y una lectura propia la reemplaza.
   · Si NINGÚN banco responde, la corrida termina en rojo (después de exportar).
 """
 
 import csv
+import io
 import json
 import re
 import sys
@@ -46,7 +52,7 @@ OUT_JSON = DATA_DIR / "bancos_tc.json"
 TCO_JSON = DATA_DIR / "tco.json"
 # usdt_*: algunos bancos (BISA, BCP) cotizan también USDT; se guarda si lo publican.
 CAMPOS = ["fecha", "hora", "banco", "compra", "venta", "oficial",
-          "usdt_compra", "usdt_venta", "timestamp_utc"]
+          "usdt_compra", "usdt_venta", "timestamp_utc", "origen"]
 
 # UA de navegador en TODOS los pedidos: el WAF de Ganadero (Radware) rechaza el
 # de python-requests y el de curl.
@@ -325,6 +331,9 @@ def validar(c: dict) -> str | None:
     return None
 
 
+COTIZACION = ("compra", "venta", "oficial", "usdt_compra", "usdt_venta")
+
+
 def _fmt(v) -> str:
     """Forma canónica de un valor en el CSV (12.37, 12, vacío)."""
     if v is None or v == "":
@@ -348,12 +357,13 @@ def agregar_obs(obs: list[dict], nuevas: list[dict]) -> int:
     cotización cambió desde la última guardada. Devuelve cuántas agregó."""
     ultima = {}
     for r in obs:
-        ultima[r["banco"]] = r
+        if not r.get("origen"):          # se compara contra lo que leímos nosotros
+            ultima[r["banco"]] = r
     agregar = []
     for n in nuevas:
         u = ultima.get(n["banco"])
         igual = u is not None and all((u.get(k) or "") == _fmt(n.get(k))
-                                      for k in CAMPOS if k not in ("fecha", "hora", "banco", "timestamp_utc"))
+                                      for k in COTIZACION)
         if u is None or u["fecha"] != n["fecha"] or not igual:
             agregar.append({k: _fmt(n.get(k)) for k in CAMPOS})
     if agregar:
@@ -366,6 +376,85 @@ def agregar_obs(obs: list[dict], nuevas: list[dict]) -> int:
             w.writerows(agregar)
         obs.extend(agregar)
     return len(agregar)
+
+
+# ── Respaldo ────────────────────────────────────────────────────────────────
+# Mauricio Foronda publica cada día la compra y la venta de las webs de los bancos
+# (CC BY 4.0, https://github.com/mauforonda/dolares), y a FIE y a Mercantil, que a
+# menudo rechazan a los servidores de fuera de Bolivia, los lee desde una conexión
+# del país. Cotejado el 29-dic-2026 con nuestras lecturas: 996 de 1.012 días-banco
+# iguales, y los otros 16 son horas distintas de un día en que la cotización cambió.
+RESPALDO = "https://raw.githubusercontent.com/mauforonda/dolares/HEAD/datos/bancos/"
+ORIGEN_RESPALDO = "mauforonda/dolares"
+ALIAS_RESPALDO = {
+    "banco_bisa": "BISA", "banco_de_credito": "BCR", "banco_de_la_nacion_argentina": "BNA",
+    "banco_economico": "ECONÓMICO", "banco_fie": "FIE", "banco_fortaleza": "FORTALEZA",
+    "banco_ganadero": "GANADERO", "banco_mercantil_santa_cruz": "MERCANTIL",
+    "banco_nacional_de_bolivia": "BNB", "banco_prodem": "PRODEM",
+    "banco_pyme_de_la_comunidad": "PYME COM.", "banco_solidario": "SOLIDARIO",
+    "banco_union": "UNIÓN",
+}
+SIN_COMPRA = {"GANADERO"}   # no publica compra propia: lo que otros anotan ahí es el TCO
+
+
+def leer_respaldo() -> dict[tuple[str, str], dict]:
+    """{(fecha, banco): {"compra": …, "venta": …}} del registro externo."""
+    out: dict[tuple[str, str], dict] = {}
+    for campo in ("compra", "venta"):
+        r = S.get(f"{RESPALDO}{campo}.csv", timeout=TIMEOUT)
+        r.raise_for_status()
+        lector = csv.DictReader(io.StringIO(r.content.decode("utf-8")))
+        faltan = {"timestamp", "banco", "valor"} - set(lector.fieldnames or [])
+        if faltan:
+            raise ValueError(f"{campo}.csv: faltan las columnas {sorted(faltan)}")
+        for f in lector:
+            alias = ALIAS_RESPALDO.get(f["banco"])
+            if alias and not (campo == "compra" and alias in SIN_COMPRA):
+                out.setdefault((f["timestamp"][:10], alias), {})[campo] = _num(f["valor"])
+    return out
+
+
+def completar_con_respaldo(obs: list[dict], respaldo: dict[tuple[str, str], dict]) -> list[dict]:
+    """Devuelve las observaciones con los días-banco sin lectura propia tomados del
+    registro externo, que además empieza dos días antes que la captura propia (el 27
+    y no el 29-sep-2026). Se rehacen en cada corrida: si el registro corrige un valor se
+    corrige acá, si aparece una lectura propia la fila de respaldo sale, y si el
+    registro desaparece queda lo que ya se había guardado."""
+    propias = [r for r in obs if not r.get("origen")]
+    if not propias:
+        return obs
+    # El registro sólo se usa mientras diga lo mismo que nosotros donde los dos leímos.
+    desde = (datetime.now(BOT).date() - timedelta(days=30)).isoformat()
+    leidas: dict[tuple[str, str], list[float]] = {}
+    for r in propias:
+        if r["fecha"] >= desde and r["venta"]:
+            leidas.setdefault((r["fecha"], r["banco"]), []).append(float(r["venta"]))
+    comunes = [k for k in leidas if respaldo.get(k, {}).get("venta") is not None]
+    iguales = sum(any(abs(respaldo[k]["venta"] - v) <= 0.05 for v in leidas[k]) for k in comunes)
+    if len(comunes) < 30 or iguales < 0.9 * len(comunes):
+        raise ValueError(f"no coincide con nuestras lecturas ({iguales} de {len(comunes)} días-banco)")
+
+    con_propia = {(r["fecha"], r["banco"]) for r in propias}
+    previas = {(r["fecha"], r["banco"]): r for r in obs if r.get("origen")}
+    filas = {k: r for k, r in previas.items() if k not in con_propia}
+    ts = datetime.now(timezone.utc).isoformat()
+    for (fecha, b), c in respaldo.items():
+        if (fecha, b) in con_propia or validar(c):
+            continue
+        ya = previas.get((fecha, b))
+        if ya and all((ya.get(k) or "") == _fmt(c.get(k)) for k in ("compra", "venta")):
+            continue
+        filas[(fecha, b)] = {k: _fmt(c.get(k)) for k in CAMPOS} | {
+            "fecha": fecha, "banco": b, "timestamp_utc": ts, "origen": ORIGEN_RESPALDO}
+    # En orden de captura; las de respaldo no tienen hora y abren su día.
+    return sorted(propias + list(filas.values()), key=lambda r: (r["fecha"], r["hora"]))
+
+
+def guardar_obs(obs: list[dict]) -> None:
+    with open(OBS_CSV, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CAMPOS, lineterminator="\n", restval="")
+        w.writeheader()
+        w.writerows(obs)
 
 
 # ── Exportación para el dashboard ───────────────────────────────────────────
@@ -407,8 +496,10 @@ def exportar(obs: list[dict], estado: dict[str, str]) -> None:
         fila = {"banco": b["banco"], "nombre": b["nombre"], "fuente": b["fuente"],
                 "compra_efectiva": efectiva.get(b["banco"])}
         if r and r["fecha"] >= limite:
-            fila.update({k: _f(r.get(k)) for k in ("compra", "venta", "oficial", "usdt_compra", "usdt_venta")})
+            fila.update({k: _f(r.get(k)) for k in COTIZACION})
             fila.update({"fecha": r["fecha"], "hora": r["hora"]})
+            if r.get("origen"):
+                fila["origen"] = r["origen"]
         elif r:
             fila.update({"ultima_fecha": r["fecha"], "motivo": f"sin cotización desde el {r['fecha']}"})
         if estado.get(b["banco"]):
@@ -467,7 +558,7 @@ def main() -> None:
             continue
         nuevas.append({"fecha": ahora.date().isoformat(), "hora": ahora.strftime("%H:%M"),
                        "banco": b["banco"], "timestamp_utc": ts,
-                       **{k: c.get(k) for k in ("compra", "venta", "oficial", "usdt_compra", "usdt_venta")}})
+                       **{k: c.get(k) for k in COTIZACION}})
         print(f"[OK] {b['banco']:<10} compra {_fmt(c.get('compra')) or '—':>6} · venta {_fmt(c['venta']):>6}"
               + (f" · oficial {_fmt(c['oficial'])}" if c.get("oficial") else "")
               + (f" · USDT {_fmt(c.get('usdt_compra'))}/{_fmt(c.get('usdt_venta'))}" if c.get("usdt_venta") else ""))
@@ -475,6 +566,15 @@ def main() -> None:
     obs = leer_obs()
     n = agregar_obs(obs, nuevas)
     print(f"[OK] bancos_tc.csv — {n} observación(es) nueva(s)")
+    try:
+        antes = [dict(r) for r in obs]
+        obs = completar_con_respaldo(obs, leer_respaldo())
+        if obs != antes:
+            guardar_obs(obs)
+        print(f"[OK] respaldo — {sum(bool(r.get('origen')) for r in obs)} día(s)-banco sin lectura "
+              f"propia, tomados de {ORIGEN_RESPALDO}")
+    except Exception as e:                           # noqa: BLE001 — el respaldo es opcional
+        print(f"::warning::No se usó el registro de respaldo: {type(e).__name__}: {e}")
     exportar(obs, estado)
 
     if not nuevas:

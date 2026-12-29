@@ -983,7 +983,7 @@
             <span class="kpi-delta" id="delta-usdt"></span>
           </div>
         </div>
-        <div class="kpi-foot"><span class="kpi-sub">VWAP diario — Binance P2P (ofertas de compra)</span></div>
+        <div class="kpi-foot"><span class="kpi-sub" id="sub-usdt">mediana diaria · Binance P2P (ofertas de compra)</span></div>
       </div>
       <div class="kpi-card prima">
         <span class="kpi-hover-badge">historial</span>
@@ -1051,7 +1051,7 @@
       <span class="section-num">02</span>
       <div class="section-titles">
         <h2>Evolución del Tipo de Cambio Oficial</h2>
-        <p>Serie continua a través del cambio de régimen: referencial BCB (hasta 26-jun) → TCO, cada tipo de cambio en el día que rige (la sesión lo fija el día hábil anterior). Con el USDT Binance P2P — Bs./$us · Fuentes: BCB + mauforonda/dolares</p>
+        <p>Serie continua a través del cambio de régimen: referencial BCB (hasta 26-jun) → TCO, cada tipo de cambio en el día que rige (la sesión lo fija el día hábil anterior). La venta es la oficial hasta el 25-sep y, desde el 27-sep, la mediana de lo que publican los bancos. Con el USDT Binance P2P — Bs./$us</p>
       </div>
     </div>
     <div class="chart-card">
@@ -1133,7 +1133,7 @@
       <div class="chart-card-top">
         <div class="chart-card-meta">
           <span class="chart-card-title">Mediana de compra y venta en los bancos vs. TCO</span>
-          <span class="chart-card-sub">Serie que se construye a diario desde el 29-sep-2026 · banda = rango entre bancos</span>
+          <span class="chart-card-sub" id="btc-hist-sub">Serie diaria · banda = rango entre bancos</span>
         </div>
       </div>
       <div id="chart-btc-hist" class="chart chart-med"><div class="loading">Cargando…</div></div>
@@ -1404,8 +1404,9 @@
   <div class="footer-inner">
     <span class="footer-sources">
       Fuentes: <a href="https://www.bcb.gob.bo">Banco Central de Bolivia</a> ·
-      <a href="https://github.com/mauforonda/dolares">mauforonda/dolares</a> ·
-      Binance P2P
+      Binance P2P, del registro
+      <a href="https://github.com/mauforonda/dolares">«Tipos de cambio en Bolivia»</a> de Mauricio Foronda
+      (<a href="https://creativecommons.org/licenses/by/4.0/deed.es">CC BY 4.0</a>) · sitios web de los bancos
     </span>
     <span class="footer-brand">
       © <span id="foot-year"></span> <a href="https://populi.org.bo">Centro de Estudios POPULI</a>
@@ -1425,6 +1426,7 @@ let g_var = [], g_varUnit = 'ctvs', g_varDias = 30;   // variación por sesión:
 let g_current = {}, g_currentPrev = null;   // punto "vigente hoy" para los KPIs (no-hover)
 let g_vigente = null, g_manana = null;      // puntos "rige hoy" / "regirá mañana"
 let g_mananaMode = 'pend', g_mananaStr = null;  // estado del KPI mañana: 'pub'|'finde'|'pend' + fecha de mañana
+let g_ayer = null, g_usdtFecha = null;       // día calendario anterior (USDT y prima cotizan todos los días) y fecha del último USDT
 let g_hoyPendiente = false;                   // el TCO que rige hoy aún no se publicó (se muestra el último)
 let g_lastSig = '';                          // firma de datos (para re-dibujar solo si cambian)
 let REGIME_TCO = null;   // primera fecha del régimen TCO (marca del cambio de régimen)
@@ -1661,9 +1663,16 @@ function updateKPIs(p, hover, prevP) {
   // deltas no son comparables (p.ej. la prima saltaría +1150%).
   const ep = (prevP && (p.reg || '') === (prevP.reg || '')) ? prevP : null;
   updateDelta('delta-tco', p.c, ep?.c);
-  updateDelta('delta-usdt', p.usdt, ep?.usdt);
-  const prevRef = refDe(ep);
-  const prevPrima = ep && ep.usdt != null && prevRef != null ? ep.usdt - prevRef : null;
+  // USDT y prima se comparan con el día calendario anterior, que es como están en la serie.
+  const eu = hover ? ep : (g_ayer && (g_ayer.reg || '') === (p.reg || '') ? g_ayer : ep);
+  updateDelta('delta-usdt', p.usdt, eu?.usdt);
+  const prevRef = refDe(eu);
+  const prevPrima = eu && eu.usdt != null && prevRef != null ? eu.usdt - prevRef : null;
+  // Si la fuente del USDT se detiene, la tarjeta dice de cuándo es el dato: nunca pasa por el de hoy.
+  const su = document.getElementById('sub-usdt');
+  if (su) su.textContent = !hover && g_usdtFecha && (new Date(p.f) - new Date(g_usdtFecha)) / 864e5 > 1
+    ? `último dato: ${fmtDate(g_usdtFecha)} · Binance P2P`
+    : 'mediana diaria · Binance P2P (ofertas de compra)';
   updateDelta('delta-prima', prima, prevPrima);
   updateDeltaPct('delta-volumen', vol, ep ? (ep.sesVol ?? ep.vol) : undefined);
 }
@@ -1680,6 +1689,8 @@ function setKpiVentaBancos(d) {
   if (!vs.length) { val.textContent = '—'; sub.textContent = 'sin cotizaciones de los bancos'; return; }
   const m = mediana(vs);
   val.textContent = fmt2(m);
+  const antes = (d.serie || []).filter(s => s.venta_med != null && s.f < d.fecha).pop();
+  if (antes) updateDelta('delta-vofic', m, antes.venta_med);
   const tco = g_current && g_current.c;
   sub.textContent = `mediana de ${vs.length} bancos · rango ${fmtBs2(Math.min(...vs))}–${fmtBs2(Math.max(...vs))}`
     + (tco != null ? ` · ${fmtCt(m - tco)} s/ TCO` : '');
@@ -1842,13 +1853,18 @@ function renderPrecios(serie) {
     if (p.c    != null) compra.push([p.f, p.c]);
     if (p.usdt != null) usdt.push(  [p.f, p.usdt]);
   }
+  // La venta oficial dejó de existir a fines de sep-2026: la línea sigue con la mediana de lo
+  // que publica cada banco. El punto vacío corta el trazo donde no hubo captura (26-sep).
+  const finOficial = venta.length ? venta[venta.length - 1][0] : '';
+  const ventaB = ((g_btc && g_btc.serie) || []).filter(s => s.venta_med != null && s.f > finOficial).map(s => [s.f, s.venta_med]);
+  if (ventaB.length) venta.push([`${finOficial}T12:00:00`, null], ...ventaB);
   if (preciosChart) preciosChart.dispose();
   const el = document.getElementById('chart-precios');
   el.innerHTML = '';
   preciosChart = echarts.init(el, null, { renderer:'canvas' });
-  const names = ['Venta oficial', 'Compra · TCO', 'USDT P2P', 'Fijo 6,96'];
+  const names = ['Venta', 'Compra · TCO', 'USDT P2P', 'Fijo 6,96'];
   const w = el.clientWidth || 800;
-  const L = yLeft([BCB_OFICIAL, ...venta.map(d => d[1]), ...usdt.map(d => d[1])], v => fN(v, 0));
+  const L = yLeft([BCB_OFICIAL, ...venta.map(d => d[1]).filter(v => v != null), ...usdt.map(d => d[1])], v => fN(v, 0));
   const R = Math.min(w * .3, tw('USDT  ' + fN(12.34), fsRot(), 600) + 16);
 
   preciosChart.setOption({
@@ -1859,7 +1875,8 @@ function renderPrecios(serie) {
         const f = params[0].value[0];
         let o = ttCab(fmtDate(f));
         for (const p of params)
-          if (p.value[1] != null) o += ttFila(p.color, p.seriesName, 'Bs. ' + fN(p.value[1]));
+          if (p.value[1] != null) o += ttFila(p.color, p.seriesName !== 'Venta' ? p.seriesName
+            : f > finOficial ? 'Venta en bancos (mediana)' : f >= (REGIME_TCO || '9') ? 'Venta oficial' : 'Venta referencial', 'Bs. ' + fN(p.value[1]));
         const pt = g_serie.find(x => x.f === f);
         const pu = params.find(p => p.seriesName === 'USDT P2P');
         if (pu && pu.value[1] != null && refDe(pt) != null)
@@ -1872,7 +1889,7 @@ function renderPrecios(serie) {
     yAxis: ejeY(L, v => fN(v, 0), { min: v => Math.floor(v.min), interval:1 }),
     dataZoom:[{ type:'inside', filterMode:'filter' }],
     series:[
-      { name:'Venta oficial', type:'line', data:venta, symbol:'none', z:4,
+      { name:'Venta', type:'line', data:venta, symbol:'none', z:4,
         itemStyle:{ color:C.venta }, lineStyle:{ width:2.25, color:C.venta },
         markLine: REGIME_TCO ? { symbol:'none', silent:true, animation:false, data:[regimeMarkLineItem()] } : undefined },
       { name:'Compra · TCO', type:'line', data:compra, symbol:'none', z:5,
@@ -1915,7 +1932,7 @@ function renderTco(serie) {
     if (p.metodo === 'mediana' && p.media != null) media.push([p.f, p.media]);
   }
   if (!tco.length) return;
-  // La venta que publica cada banco (mediana del día): desde el 29-sep-2026.
+  // La venta que publica cada banco (mediana del día): desde el 27-sep-2026.
   const bancos = ((g_btc && g_btc.serie) || []).filter(s => s.venta_med != null).map(s => [s.f, s.venta_med]);
 
   if (tcoChart) tcoChart.dispose();
@@ -1953,7 +1970,7 @@ function renderTco(serie) {
         endLabel: rotuloFinal('TCO', C.compraTxt, v => fN(v)), labelLayout:{ moveOverlap:'shiftY' },
         markLine: metodoMarkLineItem() ? { symbol:'none', silent:true, animation:false, data:[metodoMarkLineItem()] } : undefined },
       { name:'Venta en bancos (mediana)', type:'line', data:bancos, z:5,
-        symbol:'circle', symbolSize:7, showSymbol:true,
+        symbol:'circle', symbolSize:7, showSymbol: bancos.length <= 40,   // con más días los puntos se pisan
         itemStyle:{ color:C.venta, borderColor:C.surf, borderWidth:2 }, lineStyle:{ width:2.25, color:C.venta } },
       { name:'Venta oficial (TCO + 0,10)', type:'line', data:venta, symbol:'none', z:3,
         itemStyle:{ color:C.venta }, lineStyle:{ width:1.25, color:C.venta, type:[5,3] } },
@@ -1961,7 +1978,7 @@ function renderTco(serie) {
         itemStyle:{ color:C.usdt }, lineStyle:{ width:1.8, color:C.usdt },
         endLabel: rotuloFinal('USDT', C.usdtTxt, v => fN(v)), labelLayout:{ moveOverlap:'shiftY' } },
       { name:'Media pond. (método anterior)', type:'line', data:media, z:4,
-        symbol:'circle', symbolSize:5, showSymbol:true,
+        symbol:'circle', symbolSize:5, showSymbol: media.length <= 40,
         itemStyle:{ color:C.ink, borderColor:C.surf, borderWidth:1.5 }, lineStyle:{ width:1.25, color:C.ink, type:[2,3] } },
     ],
   });
@@ -2065,7 +2082,8 @@ function renderBancosTc(d) {
         if (b.usdt_venta != null) o += ttFila(null, 'USDT compra / venta', `${fN(b.usdt_compra)} / ${fN(b.usdt_venta)}`);
         if (b.oficial != null && tco != null && Math.abs(b.oficial - tco) > 0.004)
           o += ttFila(null, 'TCO que muestra el banco', 'Bs. ' + fN(b.oficial));
-        if (b.hora) o += ttNota(`Capturado ${b.fecha ? fmtDate(b.fecha) + ' · ' : ''}${b.hora}`);
+        if (b.origen) o += ttNota(`Del registro de M. Foronda · ${fmtDate(b.fecha)}`);
+        else if (b.hora) o += ttNota(`Capturado ${b.fecha ? fmtDate(b.fecha) + ' · ' : ''}${b.hora}`);
         return o;
       } },
     grid:{ left:12, right:18, top:legAlto(names, w) + 20, bottom:22, containLabel:true },
@@ -2123,11 +2141,12 @@ function renderBancosTc(d) {
       <td class="num">${b.compra != null ? Math.round((b.venta - b.compra) * 100) + ' ctvs' : '—'}</td>
       <td class="num ${dv > 0.004 ? 'pos' : (dv < -0.004 ? 'neg' : '')}">${fmtCt(dv)}</td>
       <td class="num">${efec}</td>
-      <td class="sub">${b.fecha ? fmtMes(b.fecha) : ''}${b.hora ? ' · ' + b.hora : ''}</td></tr>`;
+      <td class="sub">${b.fecha ? fmtMes(b.fecha) : ''}${b.origen ? ' · registro²' : b.hora ? ' · ' + b.hora : ''}</td></tr>`;
   }).join('');
   const nota = document.getElementById('btc-nota');
   if (nota && d.sesion_bcb) nota.innerHTML =
-    `¹ <b>Lo publicado no es lo transado.</b> La compra que cada banco anuncia en su web (su «pizarra») suele quedar por debajo de lo que efectivamente pagó en sus compras de la sesión del ${fmtDate(d.sesion_bcb)}, según el reporte del BCB (mediana ponderada por monto: el TCO de ese banco).`;
+    `¹ <b>Lo publicado no es lo transado.</b> La compra que cada banco anuncia en su web (su «pizarra») suele quedar por debajo de lo que efectivamente pagó en sus compras de la sesión del ${fmtDate(d.sesion_bcb)}, según el reporte del BCB (mediana ponderada por monto: el TCO de ese banco).`
+    + (con.some(b => b.origen) ? '<br>² Cotización tomada del registro diario de <a href="https://github.com/mauforonda/dolares">Mauricio Foronda</a> (CC BY 4.0): ese día el sitio del banco no respondió a nuestra lectura.' : '');
 
   renderBancosTcHist(d);
 }
@@ -2147,15 +2166,29 @@ function renderBancosTcHist(d) {
   const tcoDe = f => { const p = g_serie.find(x => x.f === f); return p && p.reg === 'tco' ? p.c : null; };
   const names = ['Venta (mediana)', 'Compra (mediana)', 'TCO'];
   const w = el.clientWidth || 800;
-  const vals = serie.flatMap(s => [s.venta_med, s.compra_med, tcoDe(s.f)]);
+  const vals = serie.flatMap(s => [s.venta_med, s.compra_med, s.venta_max, s.compra_min, tcoDe(s.f)]);
+  const sub = document.getElementById('btc-hist-sub');
+  if (sub) sub.textContent = `Serie diaria desde el ${fmtDate(serie[0].f)} · banda = rango entre bancos`;
+  // Banda: una base invisible (el mínimo) y encima la distancia hasta el máximo.
+  const banda = (k, color) => {
+    const base = { type:'line', stack:'_' + k, stackStrategy:'all', symbol:'none', silent:true, tooltip:{ show:false }, lineStyle:{ opacity:0 }, z:1 };
+    return [
+      { ...base, name:`_${k}_min`, data:serie.map(s => s[k + '_min']) },
+      { ...base, name:`_${k}_rango`, data:serie.map(s => s[k + '_max'] == null ? null : +(s[k + '_max'] - s[k + '_min']).toFixed(4)),
+        areaStyle:{ color, opacity:.14 } },
+    ];
+  };
   const L = yLeft(vals, v => fN(v));
   btcHistChart.setOption({
     ...ANIM, backgroundColor:'transparent', textStyle:{ fontFamily:'Inter', color:C.muted },
     tooltip:{ ...tipBase(), trigger:'axis', axisPointer:ptrLinea(),
       formatter(params) {
+        const s = serie[params[0].dataIndex];
         let o = ttCab(params[0].axisValue);
-        for (const p of params) if (p.value != null) o += ttFila(p.color, p.seriesName, 'Bs. ' + fN(p.value));
-        return o;
+        for (const p of params) if (p.value != null && p.seriesName[0] !== '_') o += ttFila(p.color, p.seriesName, 'Bs. ' + fN(p.value));
+        if (s.venta_min != null) o += ttFila(null, 'Rango de la venta', `${fN(s.venta_min)} – ${fN(s.venta_max)}`);
+        if (s.compra_min != null) o += ttFila(null, 'Rango de la compra', `${fN(s.compra_min)} – ${fN(s.compra_max)}`);
+        return o + ttNota(`${s.n} bancos con cotización`);
       } },
     legend: legPO(names),
     grid:{ left:L, right:14, top:legAlto(names, w) + 18, bottom:30, containLabel:false },
@@ -2164,9 +2197,10 @@ function renderBancosTcHist(d) {
       axisLabel:{ color:C.muted, fontFamily:'Inter', fontSize:fsEje(), hideOverlap:true } },
     yAxis: ejeY(L, v => fN(v), { scale:true }),
     series:[
-      { name:'Venta (mediana)', type:'line', data:serie.map(s => s.venta_med), symbol:'circle', symbolSize:6,
+      ...banda('venta', C.venta), ...banda('compra', C.compra),
+      { name:'Venta (mediana)', type:'line', data:serie.map(s => s.venta_med), symbol:'circle', symbolSize:6, showSymbol: serie.length <= 40,
         itemStyle:{ color:C.venta }, lineStyle:{ width:2.25, color:C.venta } },
-      { name:'Compra (mediana)', type:'line', data:serie.map(s => s.compra_med), symbol:'circle', symbolSize:6,
+      { name:'Compra (mediana)', type:'line', data:serie.map(s => s.compra_med), symbol:'circle', symbolSize:6, showSymbol: serie.length <= 40,
         itemStyle:{ color:C.compra }, lineStyle:{ width:2.25, color:C.compra } },
       { name:'TCO', type:'line', data:serie.map(s => tcoDe(s.f)), symbol:'none',
         itemStyle:{ color:C.ink }, lineStyle:{ width:1.25, color:C.ink, type:[5,3] } },
@@ -3649,6 +3683,13 @@ function dataSig(hist, tco, btc) {
 function buildState(hist, bancos, tco, btc) {
   g_bancos = bancos;
   g_btc = btc || null;
+  // `bancos_tc.json` trae la compra efectiva de la sesión que conocía cuando se leyeron
+  // los bancos; si el TCO ya va por una sesión posterior, se toma de ahí.
+  if (g_btc && tco && tco.fecha_hoy && tco.fecha_hoy > (g_btc.sesion_bcb || '')) {
+    const efec = new Map((tco.bancos_hoy || []).map(x => [x.banco, x.tco]));
+    g_btc = { ...g_btc, sesion_bcb: tco.fecha_hoy,
+      bancos: (g_btc.bancos || []).map(b => ({ ...b, compra_efectiva: efec.get(b.banco) ?? null })) };
+  }
   g_tco    = tco?.serie || [];
   g_tcoData = tco || null;
 
@@ -3666,8 +3707,7 @@ function buildState(hist, bancos, tco, btc) {
     // qué estadístico es el TCO de esa sesión, y cuánto daban los dos
     ev.metodo = t.metodo || metodoDe(t.f); ev.media = t.media; ev.mediana = t.mediana;
     ev.vigHasta = t.vig_hasta || null;
-    if (ev.usdt == null) ev.usdt = t.usdt;
-    byDate.set(dv, ev);
+    byDate.set(dv, ev);                                // el USDT de la sesión es del día de la sesión, no del que rige
     const es = byDate.get(t.f) || { f: t.f };           // ACTIVIDAD en la fecha de la sesión
     es.vol = t.vol; es.tx = t.tx;
     if (es.usdt == null) es.usdt = t.usdt;
@@ -3740,11 +3780,16 @@ function buildState(hist, bancos, tco, btc) {
   if (pubManana)      { g_manana = pubManana; g_mananaMode = 'pub'; }
   else if (!habilHoy) { g_manana = govManana; g_mananaMode = 'finde'; }
   else                { g_manana = null;      g_mananaMode = 'pend'; }
-  const lastUsdt = [...g_serie].reverse().find(p => p.usdt != null)?.usdt ?? null;
+  // El USDT cotiza todos los días: el de hoy es el ÚLTIMO de la serie, no el del día en
+  // que empezó a regir el TCO (los lunes y feriados mostraba el de tres o cuatro días antes).
+  const conUsdt = [...g_serie].reverse().find(p => p.usdt != null) || null;
+  const lastUsdt = conUsdt ? conUsdt.usdt : null;
+  g_usdtFecha = conUsdt ? conUsdt.f : null;
+  g_ayer = [...g_serie].reverse().find(p => p.f < hoyStr) || null;
   g_hoy = { ...g_vigente, tco: g_vigente.c, vol: g_vigente.sesVol ?? g_vigente.vol, tx: g_vigente.sesTx ?? g_vigente.tx };
   // "Rige hoy": valores del TCO vigente, pero fechado HOY — en fin de semana la
   // sesión del viernes sigue rigiendo aunque su vigencia haya empezado el sábado.
-  g_current = { ...g_vigente, f: hoyStr, usdt: g_vigente.usdt ?? lastUsdt };
+  g_current = { ...g_vigente, f: hoyStr, usdt: lastUsdt };
 }
 
 // Pintado liviano (KPIs, deltas, alerta): barato, se repite en cada refresh.
